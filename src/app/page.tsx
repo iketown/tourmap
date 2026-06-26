@@ -7,6 +7,7 @@ import { boundsForEvents, featureCollection, lineBetween } from "@/lib/geo";
 import type { TourRange, ToursApiResponse, TravelApiResponse, TravelEvent, TravelType } from "@/lib/types";
 
 type LoadState = "idle" | "loading" | "ready" | "error";
+type DateRange = { start: string; end: string };
 
 const TYPE_COLORS: Record<TravelType, string> = {
   hotel: "#8b9aad",
@@ -114,10 +115,14 @@ export default function Home() {
     );
   }, [events, tourButtons]);
 
-  async function loadTravel(scope?: { start?: string; end?: string }) {
+  async function loadTravel(scope?: {
+    start?: string;
+    end?: string;
+    resolveSelectionRange?: (events: TravelEvent[]) => DateRange | null;
+  }) {
     const requestId = ++loadRequestId.current;
-    const nextStart = scope?.start ?? start;
-    const nextEnd = scope?.end ?? end;
+    const requestedStart = scope?.start ?? start;
+    const requestedEnd = scope?.end ?? end;
     setLoadState("loading");
     setError(null);
     try {
@@ -129,6 +134,9 @@ export default function Home() {
       setEvents(data.events);
       setMapboxConfig(data.mapbox);
       setCapabilities(data.capabilities);
+      const resolvedRange = scope?.resolveSelectionRange?.(data.events) ?? null;
+      const nextStart = resolvedRange?.start ?? requestedStart;
+      const nextEnd = resolvedRange?.end ?? requestedEnd;
       const displayStart = nextStart || data.dateRange.start?.slice(0, 10) || "";
       const displayEnd = nextEnd || data.dateRange.end?.slice(0, 10) || "";
       setStart(displayStart);
@@ -167,8 +175,9 @@ export default function Home() {
   useEffect(() => {
     async function loadInitialData() {
       const loadedTours = await loadTours();
-      const initialTour = tourForDate(loadedTours, today);
-      await loadTravel(initialTour ? { start: initialTour.start, end: initialTour.end } : undefined);
+      await loadTravel({
+        resolveSelectionRange: (loadedEvents) => initialRangeForEvents(loadedEvents, loadedTours, today)
+      });
     }
 
     void loadInitialData();
@@ -185,6 +194,15 @@ export default function Home() {
     setStart(range.start);
     setEnd(range.end);
     selectRange(events, range);
+  }
+
+  function selectDate(date: string) {
+    const range = { start: date, end: date };
+    const matchedEvents = eventsInRange(filteredEvents, range);
+    setStart(date);
+    setEnd(date);
+    setSelectedIds(matchedEvents.map((event) => event.id));
+    setTimelineFocusId(matchedEvents[0]?.id ?? null);
   }
 
   const selectEvent = useCallback((id: string, additive = false) => {
@@ -348,7 +366,13 @@ export default function Home() {
           </div>
         </div>
 
-        <Timeline events={filteredEvents} selectedIds={selectedIds} focusEventId={timelineFocusId} onSelect={selectEvent} />
+        <Timeline
+          events={filteredEvents}
+          selectedIds={selectedIds}
+          focusEventId={timelineFocusId}
+          onSelect={selectEvent}
+          onSelectDate={selectDate}
+        />
       </section>
 
       {loadState === "loading" && <div className="toast">Loading Notion travel data...</div>}
@@ -830,12 +854,14 @@ function Timeline({
   events,
   selectedIds,
   focusEventId,
-  onSelect
+  onSelect,
+  onSelectDate
 }: {
   events: TravelEvent[];
   selectedIds: string[];
   focusEventId: string | null;
   onSelect: (id: string, additive?: boolean) => void;
+  onSelectDate: (date: string) => void;
 }) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const timelineColumns = useMemo(() => buildTimelineColumns(events), [events]);
@@ -916,13 +942,16 @@ function Timeline({
         <div className="timelineDateHeader" style={{ gridTemplateColumns: columns }}>
           <div className="timelineLaneHead">All items</div>
           {timelineColumns.map((column) => (
-            <div
+            <button
+              type="button"
               key={column.key}
               className={`timelineDayHead${column.isToday ? " today" : ""}`}
+              onClick={() => onSelectDate(column.startKey)}
+              aria-label={`Select events for ${column.label}`}
             >
               <span>{column.weekday}</span>
               <strong>{column.label}</strong>
-            </div>
+            </button>
           ))}
         </div>
 
@@ -1159,6 +1188,14 @@ function formatTourButton(tour: TourRange) {
 
 function formatShowCount(count: number) {
   return `${count} ${count === 1 ? "show" : "shows"}`;
+}
+
+function initialRangeForEvents(events: TravelEvent[], tours: TourRange[], today: string): DateRange | null {
+  const todayRange = { start: today, end: today };
+  if (eventsInRange(events, todayRange).length) return todayRange;
+
+  const initialTour = tourForDate(tours, today);
+  return initialTour ? { start: initialTour.start, end: initialTour.end } : null;
 }
 
 function tourForDate(tours: TourRange[], date: string) {
